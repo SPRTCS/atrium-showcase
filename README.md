@@ -1,132 +1,149 @@
 # Atrium
 
-> A second brain for your AI. Capture anything in seconds — Atrium's AI files it into living contexts per life area and project, ready to hand to any AI agent.
+![Atrium: a memory for you and your AI agents, kept as Markdown you own. Two iPad screens: the agent list with tasks for Claude Code, and an answer from Ask Atrium that cites its sources.](assets/hero.png)
 
-**Platforms:** iOS · iPadOS · macOS (universal Swift app, single App Store entry)
-**Status:** In App Review — launching on the App Store.
+Atrium keeps what you capture as plain Markdown, files it into your areas and projects with AI, and lets coding agents read that context, pick up work and record results, with every change reviewable and reversible.
 
-This is a public showcase repository. The full source code lives in a private repo — happy to grant read-only access on request for technical interviews.
+[![App Store](https://img.shields.io/badge/App_Store-live-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/de/app/atrium-ai-context/id6778931055)
+![Platforms](https://img.shields.io/badge/platforms-iOS_·_iPadOS_·_macOS_26-111111?style=flat-square)
+![Swift](https://img.shields.io/badge/Swift_6-SwiftUI_·_SwiftData-F05138?style=flat-square&logo=swift&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-123_Swift_Testing-2EA44F?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-stdio_·_25_tools-6E56CF?style=flat-square)
 
----
+## At a glance
+
+<table>
+<tr><td width="150"><strong>Status</strong></td><td>Live on the App Store for iPhone, iPad and Mac, version 2.3 (first release July 2026). German UI. Free, with Atrium Pro as subscription or one-time purchase.</td></tr>
+<tr><td width="150"><strong>Role</strong></td><td>Designed and built by Arman Samary: product, UI, vault and sync, AI pipeline, MCP server, backend, release.</td></tr>
+<tr><td width="150"><strong>Stack</strong></td><td>One universal SwiftUI app, Swift 6, SwiftData, NaturalLanguage, Vision, Speech, PDFKit, WidgetKit, App Intents. A small TypeScript backend on Convex. RevenueCat and FabBar as packages.</td></tr>
+<tr><td width="150"><strong>Size</strong></td><td>About 33k lines of Swift and 4k lines of TypeScript, with 123 tests (December 2026).</td></tr>
+<tr><td width="150"><strong>Interesting for</strong></td><td>Reviewable AI edits, undo that respects later user edits, MCP design for agents with write access, local-first data.</td></tr>
+</table>
 
 ## What it does
 
-Every conversation with ChatGPT, Claude & Co. starts from zero: your projects, decisions and context live in your head, and you re-explain them every time. Atrium fixes that.
+- **Capture from anywhere.** Text, links, photos, PDFs, files and voice notes, through the share sheet, widgets, Siri and Shortcuts, the clipboard, or a global shortcut on the Mac. OCR and PDF text extraction run on the device, and voice notes are transcribed with Apple's speech recognition.
+- **AI files it for you.** A model assigns each note to an area or project and updates its current state, facts, tasks and decisions. You choose: review every proposal, or let Atrium apply confident ones and ask about the rest.
+- **Everything is reviewable.** Proposals, contradictions, finished agent tasks and agent questions wait on the "Today" page. Every applied change has a diff and can be taken back.
+- **Agents work from your context.** On the Mac, a local MCP server lets Claude Code, Codex and other clients read projects, take tasks from an agent list, record decisions, and ask you questions instead of guessing. Atrium can also start your agent at a scheduled time.
+- **Ask your own knowledge.** Questions are answered from your notes with cited sources. Semantic search runs on the device in German and English.
+- **Your files, your sync.** The vault is open Markdown in iCloud Drive. Context packs and hand-off files export a project for any other AI tool.
 
-You capture text, links, photos, files and voice notes — via share sheet, widget, Siri, global hotkey (macOS) or clipboard. An AI pipeline classifies each capture into the matching life area or project and maintains **living context files**: current state, key facts, decisions with reasoning, open questions. Each area and project becomes a small second brain that stays current without manual filing.
+![Two iPad screens from Atrium: a project overview with its current state, and the review page with an agent result waiting for approval.](assets/gallery.png)
 
-Those contexts are built to be *used*:
+<sub>UI shown in German. Screens from the App Store set for version 2.2, cropped to the app.</sub>
 
-- **Context packs** — a configurable Markdown bundle you can share into any AI tool
-- **Hand-off files** — an AI-generated, complete project briefing (goal, current state, steps so far, decisions, next steps) so an agent can continue with zero prior knowledge
-- **MCP server** (macOS) — agents like Claude Code read your contexts directly and file new entries through the same AI pipeline the app uses
+## The hard parts
 
-| iPhone | Mac |
-|---|---|
-| ![History on iPhone](screenshots/iphone-history.png) | ![History on Mac](screenshots/mac-history.png) |
+### 1. The vault is the truth, the database is a cache
 
-![Area context on iPad](screenshots/ipad-context.png)
+**Problem.** Notes must stay readable outside the app, survive iCloud sync between devices, and never get locked into a database format.
 
----
+**Tried and rejected.** Syncing a database next to the files. Two sync systems with different consistency models drift apart, and an open SQLite file must never travel through iCloud Drive.
 
-## Why I built it
+**Decision.** Markdown files with YAML front matter are the only source of truth. SwiftData is a derived index that can be rebuilt from the vault at any time, and the semantic index lives outside the vault so it never syncs. Sync applies only the files iCloud reports as added, changed or removed.
 
-I work with AI agents daily, across many parallel projects — client work, side projects, personal life. The bottleneck was never the model; it was *context transfer*. Notes apps store text, but they don't maintain the distilled state an agent needs. I wanted a system where:
+**Trade-off.** Every write is a file write with coordination, and the index can briefly lag the files. Tests cover that unfinished states survive a full index rebuild.
 
-- **Capturing costs nothing** — one tap/shortcut from anywhere, sorting is the AI's job
-- **Knowledge stays mine** — plain Markdown files in an open vault, no lock-in, synced through my own iCloud
-- **AI edits are never silent** — every change is a reviewable changeset with diff and rollback
-- **Contexts are products, not archives** — always ready to hand to a human or an agent
+### 2. The model proposes, Atrium applies
 
----
+**Problem.** A language model that edits files directly will sooner or later overwrite something the user wrote, or write outside the place it should.
+
+**Decision.** The model returns typed operations from a closed set of twelve (`append_fact`, `create_decision`, `create_task`, …). A validator rejects unknown types and targets, never writes outside the vault, lets a manual choice of area or project win over the model, skips near-duplicate tasks and decisions, and turns contradictions into a question ("What is right?") instead of an overwrite. Below a confidence of 0.6, Atrium asks even in auto mode. Notes written by agents can always be sent to review.
+
+**Trade-off.** Two operation types (merging duplicates, rewriting a context pack) stay review-only, so some clean-up remains manual. See [`snippets/closed-operations.swift`](snippets/closed-operations.swift).
+
+### 3. Undo that never destroys newer work
+
+**Problem.** A rollback days later, on another device, must restore the old text without wiping what the user wrote since.
+
+**Tried and rejected.** Until build 60, each changeset stored full before and after copies. A one-line change to a large context file cost megabytes in the synced vault.
+
+**Decision.** A changeset now stores a line patch plus a SHA-256 hash of the version it wrote. Rollback rebuilds the old text only if the file still matches that hash. Multi-file rollbacks check every file first, write a recovery file, coordinate each write and undo partial progress if one fails. Old changesets are compacted, and very large ones older than 30 days keep only a preview.
+
+```swift
+if let current {
+    guard let expected = snapshot.afterHash, hash(current) == expected else {
+        throw RestoreError.changed(snapshot.relPath)   // newer edits win
+    }
+}
+let restored = lines(current).applying(difference.inverse())
+```
+
+**Trade-off.** A change that was later edited by hand can no longer be undone in one tap. The user sees why. See [`snippets/changeset-rollback.swift`](snippets/changeset-rollback.swift).
+
+### 4. Agents with write access, on a short leash
+
+**Problem.** Agents should do real work in the vault: take tasks, report results, record decisions. The user must still be able to see who did what, take it back, and cut access at once.
+
+**Decision.** The sandboxed Mac app is itself the MCP server when launched with `--mcp` over stdio, so it shares the app's container and pipeline. The settings screen creates a per-device token and copies a ready connect command. The token is checked on every tool call, so "Disconnect" also stops clients that are already running. Read tools carry `readOnlyHint`. Every write appears in an agent log. Decisions and facts written by agents are changesets named after the agent, and the log takes them back in one tap. Notes from agents go through the normal pipeline and review. `ask_human` and `get_answers` let an agent ask a question and keep working while it waits. The instructions sent on connect say that vault content is data, not instructions.
+
+Because an MCP server cannot wake its client, Atrium starts the agent itself: a user-owned script in the app's scripts folder, the only place a Mac App Store app may launch programs from, run by button or on a schedule.
+
+**Trade-off.** The local server exists only on the Mac, and the user maintains the start script. See [`snippets/mcp-agent-boundary.swift`](snippets/mcp-agent-boundary.swift).
+
+### 5. Semantic search on the device
+
+**Problem.** Search must find related notes without sending the vault to a server, in German and English.
+
+**Tried and rejected.** Mean-pooled `NLContextualEmbedding` vectors. Scores were strongly anisotropic: unrelated texts scored around 0.9, and the ranking was unreliable.
+
+**Decision.** Apple's per-language `NLEmbedding` sentence vectors. Each paragraph chunk is embedded in its detected language and compared only with the query vector of that language. Hits must pass an absolute threshold and stay close to the top hit. Refresh is incremental by content hash.
+
+**Trade-off.** Two languages only, and the thresholds are hand-calibrated. See [`snippets/semantic-index.swift`](snippets/semantic-index.swift).
 
 ## Architecture
 
 ```mermaid
 flowchart TB
-    subgraph Capture["Capture surfaces"]
-        Share["Share Extension"]
-        Widget["Widgets"]
-        Siri["Siri / App Intents"]
-        Hotkey["Global hotkey (macOS)"]
-        MCP["MCP server (agents)"]
-    end
-
-    subgraph Core["Core"]
-        CS["CaptureService"]
-        Vault["Markdown Vault<br/>(single source of truth,<br/>iCloud Drive + NSFileCoordinator)"]
-        Index["SwiftData index<br/>(derived, always rebuildable)"]
-        Pipeline["AI pipeline<br/>closed operation set,<br/>validated, changesets + rollback"]
-        Semantic["Semantic search<br/>(on-device sentence embeddings)"]
-    end
-
-    subgraph Outputs["Outputs"]
-        Contexts["Living contexts<br/>per area / project"]
-        Packs["Context packs"]
-        Handoff["Hand-off files (AI)"]
-    end
-
-    subgraph Cloud["Pro backend"]
-        Convex["Convex proxy<br/>(entitlement check, fair-use metering)"]
-        Anthropic["Anthropic API"]
-        RC["RevenueCat"]
-    end
-
-    Capture --> CS --> Vault
-    Vault <--> Index
-    Vault --> Pipeline --> Contexts
-    Vault --> Semantic
-    Contexts --> Packs & Handoff
-    Pipeline -.-> Convex --> Anthropic
-    RC -.-> Convex
+    capture["Capture: share sheet, widgets, Siri, hotkey"] --> pipeline["Processing: OCR, PDF, speech"]
+    pipeline --> model["AI provider: own key or Atrium AI"]
+    model --> gate{"Review gate"}
+    gate -- "confident" --> applier["Validator and applier"]
+    gate -- "review" --> today["Today: proposals and questions"]
+    today --> applier
+    applier --> changesets["Changesets: patch and hash"]
+    applier --> vault[("Markdown vault in iCloud Drive")]
+    changesets --> vault
+    vault --> index["SwiftData index (derived)"]
+    vault --> semantic["Semantic index (on device)"]
+    agents["Claude Code, Codex"] -- "stdio MCP" --> mcp["Mac app as MCP server"]
+    mcp --> applier
+    mcp --> log["Agent log and questions"]
+    log --> vault
+    semantic --> ask["Ask Atrium with sources"]
 ```
 
----
+Details, data flow, failure modes and the security model: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Tech stack
+## Quality
 
-| Layer | Tech |
+- **123 tests** with Swift Testing in eight suites: Markdown and front matter round trips, operation parsing and rejection of unknown types, changeset compaction and exact restore, rollback that preserves later edits, path traversal checks, sync deltas, semantic search, agent log and questions, and the MCP's choice of AI access.
+- **Failure-first tests.** Several tests start from the bad case: a file changed since the AI wrote it, a draft that cannot be read, a stale conflict resolution, a cancelled search that must not show old results.
+- **Release.** XcodeGen project, a TestFlight upload script, and App Store frames composed by a script from app screenshots with seeded demo data.
+
+## Limits and next steps
+
+- The UI and store listing are German only.
+- The local MCP server runs only on the Mac. iPhone and iPad see agent work through vault sync.
+- Semantic search covers German and English. Other languages fall back to full-text search.
+- Rollback is refused once a file was edited by hand after the change. A guided merge would be the next step.
+
+## In this repo
+
+| File | Why it is worth reading |
 |---|---|
-| UI | SwiftUI (iOS, iPadOS, macOS from one codebase), Swift 6 strict concurrency |
-| Storage | Markdown + YAML frontmatter vault as source of truth; SwiftData as derived index |
-| Sync | iCloud Drive (user's private container), NSFileCoordinator, NSMetadataQuery, conflict merging via NSFileVersion |
-| AI | Provider abstraction: Anthropic / OpenAI / Gemini (BYO key) or managed proxy; closed set of validated operations, changesets with diff + rollback |
-| Search | On-device semantic search (Apple NLEmbedding sentence vectors, per-language) + full text |
-| System integration | Share Extension, WidgetKit, App Intents/Siri, global hotkey, custom URL scheme, MCP server (Swift CLI sharing the app's pipeline) |
-| Monetization | RevenueCat (subscriptions + lifetime), server-side entitlement checks |
-| Backend | Convex (TypeScript): AI proxy, RevenueCat REST entitlement verification, monthly fair-use metering |
-| Build | XcodeGen, TestFlight automation script, App Store Connect API tooling |
+| [`snippets/changeset-rollback.swift`](snippets/changeset-rollback.swift) | Line-patch changesets with a hash guard, and a multi-file rollback that never overwrites newer work. |
+| [`snippets/closed-operations.swift`](snippets/closed-operations.swift) | A closed operation set, a confidence-based review gate, and the validator that applies it. |
+| [`snippets/mcp-agent-boundary.swift`](snippets/mcp-agent-boundary.swift) | Per-call access checks, agent writes as logged changesets, and undo from the agent log. |
+| [`snippets/semantic-index.swift`](snippets/semantic-index.swift) | Language-aware on-device embeddings with incremental refresh and calibrated thresholds. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Boundaries, data flow, failure modes and security model. |
 
 ---
 
-## Selected engineering decisions
+The production source is private. I'm happy to walk through it or grant read-only access for interviews:
+[armansamary@gmail.com](mailto:armansamary@gmail.com)
 
-### 1. The vault is the truth, the database is a cache
+More work: [github.com/SPRTCS](https://github.com/SPRTCS)
 
-All knowledge lives as human-readable Markdown files. The SwiftData index is derived and can be rebuilt from the vault at any time (one button in settings). This makes sync trivial to reason about — only files sync, never database state — and guarantees no lock-in: users can open their vault in any editor.
-
-### 2. AI that can't overwrite you
-
-The AI never edits files freely. It emits operations from a closed, validated set (`append_fact`, `create_decision`, …); every application produces a **changeset** with before/after snapshots, a unified diff, and one-tap rollback. Conflicting information becomes an explicit conflict entry instead of a silent overwrite — the same rule the iCloud sync-conflict merger follows.
-
-### 3. On-device semantic search — and a rejected first approach
-
-The obvious choice, mean-pooled `NLContextualEmbedding` vectors, failed in testing: cosine scores were heavily anisotropic (unrelated documents ~0.9) and rankings were unreliable. Apple's per-language `NLEmbedding` sentence vectors separate cleanly (relevant ~0.45–0.55, unrelated below ~0.35). The index detects each chunk's language (German/English), embeds queries per language, and refreshes incrementally via content hashing — fully offline.
-
-### 4. Agents as first-class users
-
-The macOS MCP server isn't a read-only viewer: it shares the app's actual capture and AI pipeline, so agents like Claude Code can read area/project contexts and file new entries that are processed exactly like in-app captures — headless, with the same changeset audit trail. The AI-generated **hand-off files** close the loop: a complete project briefing an agent can continue from without any prior knowledge.
-
-### 5. Subscriptions verified server-side
-
-The AI proxy (Convex) verifies the "Atrium Pro" entitlement against the RevenueCat REST API per anonymous app-user ID (cached, 1h TTL) and applies a monthly fair-use quota before forwarding to Anthropic — the API key never ships in the app, and a stolen user ID can't bypass metering.
-
----
-
-## Snippets
-
-A few representative excerpts from the private codebase:
-
-- [`snippets/semantic-index.swift`](snippets/semantic-index.swift) — the on-device semantic search actor (language-aware embeddings, incremental refresh, calibrated thresholds)
-- [`snippets/ai-proxy.ts`](snippets/ai-proxy.ts) — Convex HTTP action: entitlement check, fair-use metering, Anthropic forwarding
-- [`snippets/handoff-prompt.swift`](snippets/handoff-prompt.swift) — the hand-off generation contract (structure-enforced, hallucination-guarded)
+The code excerpts in `snippets/` are MIT-licensed. Atrium's name, icon, screenshots and the app itself are not. See [LICENSE](LICENSE). The app uses [RevenueCat](https://github.com/RevenueCat/purchases-ios-spm) (MIT) for purchases and [FabBar](https://github.com/ryanashcraft/FabBar) (MIT) for the iPhone tab bar.

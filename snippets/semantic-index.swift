@@ -1,45 +1,33 @@
-// MARK: - Index-Actor
+// What: The on-device semantic index behind "similar content" and the
+//       sources that "Ask Atrium" cites.
+// Why:  Search has to work offline, in German and English, without sending
+//       the vault anywhere. The index is derived data: it lives outside the
+//       vault, does not sync, and can be rebuilt from the Markdown at any time.
+// Excerpt, trimmed for reading. Comments translated from German.
 
-/// Semantischer Suchindex auf Basis von Apples on-device Sentence-Embeddings
-/// (NLEmbedding, pro Sprache — Deutsch und Englisch). Der Index ist wie der
-/// SwiftData-Index abgeleitet und rekonstruierbar (Plan §1.1) — er liegt bewusst
-/// lokal im Application Support und nicht im Vault, damit er nicht über
-/// iCloud Drive synchronisiert wird (geräte-spezifisch, binär).
-///
-/// Hinweis: Mean-Pooling über NLContextualEmbedding wurde getestet und
-/// verworfen — die Scores sind stark anisotrop (unverwandte Texte ~0.9) und
-/// das Ranking unzuverlässig. Die Sentence-Embeddings trennen sauber.
+/// Note: mean pooling over NLContextualEmbedding was tested and rejected.
+/// Its scores are strongly anisotropic (unrelated texts score ~0.9) and the
+/// ranking was unreliable. The per-language sentence embeddings separate cleanly.
 actor SemanticIndexStore {
     static let shared = SemanticIndexStore()
 
-    /// Kalibriert per Smoke-Test: relevante Treffer liegen ~0.4–0.55,
-    /// irrelevante unter ~0.35.
+    /// Calibrated with a smoke test: relevant hits score ~0.4–0.55,
+    /// unrelated ones below ~0.35.
     private static let minScore: Float = 0.32
     private static let relativeWindow: Float = 0.08
 
-    /// Sentence-Embedding-Modelle pro Sprache (nil = auf diesem Gerät nicht verfügbar)
+    /// Sentence embedding model per language (nil = not available on this device).
     private var models: [String: NLEmbedding?] = [:]
-
     private var entries: [String: SemanticFileEntry] = [:]
-    private var storeLoaded = false
 
-    private let storeURL: URL
+    // MARK: Refresh
 
-    /// Eigener Speicherort nur für Tests — die App nutzt `shared`.
-    init(storeURL: URL = FileManager.default
-        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Atrium/semantic-index-v1.plist")) {
-        self.storeURL = storeURL
-    }
-
-    // MARK: Aktualisieren
-
-    /// Inkrementeller Refresh: nur Dateien mit geändertem Inhalts-Hash werden
-    /// neu eingebettet, verschwundene Dateien werden ausgetragen.
+    /// Incremental: only files whose content hash changed are embedded again,
+    /// files that disappeared are removed.
     func refresh(with snapshots: [VaultFileSnapshot]) async {
         loadStoreIfNeeded()
-        // Ohne verfügbares Modell nichts hashen — sonst würden Dateien als
-        // "aktuell" markiert und nach Modell-Verfügbarkeit nie eingebettet.
+        // Without a model, hash nothing. Otherwise files would be marked
+        // "current" and never embedded once the model becomes available.
         guard model(for: "de") != nil || model(for: "en") != nil else { return }
 
         var dirty = false
@@ -48,7 +36,6 @@ actor SemanticIndexStore {
             entries.removeValue(forKey: rel)
             dirty = true
         }
-
         for snapshot in snapshots {
             let hash = Self.hash(of: snapshot.body)
             if entries[snapshot.relPath]?.contentHash == hash { continue }
@@ -59,19 +46,16 @@ actor SemanticIndexStore {
             }
             entries[snapshot.relPath] = SemanticFileEntry(contentHash: hash, chunks: chunks)
             dirty = true
-            // Actor zwischendurch für Suchanfragen freigeben
-            await Task.yield()
+            await Task.yield()   // let search requests in between
         }
-
         if dirty { persist() }
     }
 
-    // MARK: Suchen
+    // MARK: Search
 
-    /// Bester Chunk pro Datei, absteigend nach Cosine-Ähnlichkeit. Die Query
-    /// wird pro Sprache eingebettet und jeder Chunk gegen den Query-Vektor
-    /// seiner eigenen Sprache verglichen. Schwache Treffer fallen über eine
-    /// absolute und eine relative Schwelle (Abstand zum Top-Treffer) heraus.
+    /// Best chunk per file, by cosine similarity. The query is embedded once
+    /// per language and each chunk is compared with the query vector of its
+    /// own language. Weak hits drop out by an absolute and a relative threshold.
     func search(_ query: String, limit: Int = 10) async -> [SemanticHit] {
         loadStoreIfNeeded()
         guard !entries.isEmpty else { return [] }
@@ -96,18 +80,16 @@ actor SemanticIndexStore {
         return ranked.prefix(limit).filter { $0.score >= max(Self.minScore, top - Self.relativeWindow) }
     }
 
-    // MARK: Modell
+    // MARK: Model
 
     private func model(for lang: String) -> NLEmbedding? {
         if let cached = models[lang] { return cached }
-        let nlLanguage: NLLanguage = lang == "en" ? .english : .german
-        let model = NLEmbedding.sentenceEmbedding(for: nlLanguage)
+        let model = NLEmbedding.sentenceEmbedding(for: lang == "en" ? .english : .german)
         models[lang] = model
         return model
     }
 
-    /// L2-normalisierter Satz-Vektor — damit ist das Skalarprodukt zweier
-    /// Vektoren ihre Cosine-Ähnlichkeit.
+    /// L2-normalised, so the dot product of two vectors is their cosine similarity.
     private func vector(for text: String, lang: String) -> [Float]? {
         guard let model = model(for: lang), let raw = model.vector(for: text) else { return nil }
         let norm = raw.reduce(0.0) { $0 + $1 * $1 }.squareRoot()
@@ -122,35 +104,8 @@ actor SemanticIndexStore {
         return recognizer.dominantLanguage == .english ? "en" : "de"
     }
 
-    // MARK: Persistenz
-
-    private func loadStoreIfNeeded() {
-        guard !storeLoaded else { return }
-        storeLoaded = true
-        guard let data = try? Data(contentsOf: storeURL),
-              let decoded = try? PropertyListDecoder().decode([String: SemanticFileEntry].self, from: data)
-        else { return }
-        entries = decoded
-    }
-
-    private func persist() {
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        guard let data = try? encoder.encode(entries) else { return }
-        try? FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        try? data.write(to: storeURL, options: .atomic)
-    }
-
-    // MARK: Helfer
-
-    private nonisolated static func hash(of text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-
-    /// Teilt einen Markdown-Body in Absatz-Chunks (~300–1200 Zeichen), damit
-    /// jeder Chunk in das Kontextfenster des Embedding-Modells passt und
-    /// Treffer auf Absatz-Ebene lokalisierbar bleiben.
+    /// Paragraph chunks of ~300–1200 characters, so each fits the model's
+    /// context and hits stay locatable at paragraph level.
     private nonisolated static func chunk(_ body: String, maxChunks: Int = 60) -> [String] {
         var chunks: [String] = []
         var current = ""
@@ -167,17 +122,4 @@ actor SemanticIndexStore {
         if !current.isEmpty { chunks.append(String(current.prefix(1200))) }
         return chunks
     }
-
-    private nonisolated static func snippet(of chunk: String) -> String {
-        let line = chunk.components(separatedBy: "\n")
-            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? chunk
-        return String(line.trimmingCharacters(in: .whitespaces).prefix(120))
-    }
-
-    private nonisolated static func dot(_ a: [Float], _ b: [Float]) -> Float {
-        var result: Float = 0
-        for i in 0..<min(a.count, b.count) { result += a[i] * b[i] }
-        return result
-    }
 }
-
